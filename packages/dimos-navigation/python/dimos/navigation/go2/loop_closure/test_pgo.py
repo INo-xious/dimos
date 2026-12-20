@@ -170,6 +170,49 @@ def test_state_reports_keyframes_anchored_at_the_latest() -> None:
     assert scores.shape == (0,)
 
 
+def _corner() -> np.ndarray:
+    """A floor and two walls, which ICP locks onto."""
+    u, v = np.meshgrid(np.arange(-3.0, 3.01, 0.15), np.arange(-3.0, 3.01, 0.15))
+    u, v = u.ravel(), v.ravel()
+    return np.concatenate(
+        [
+            np.column_stack([u, v, np.full_like(u, -3.0)]),
+            np.column_stack([np.full_like(u, 3.0), u, v]),
+            np.column_stack([u, np.full_like(u, 3.0), v]),
+        ]
+    )
+
+
+def _walk_back_to_the_start(clouds: list[np.ndarray]) -> PGOState:
+    """Keyframes 1 m and 3 s apart along x, the last back at the first; each sees its world cloud."""
+    import gtsam
+
+    state = PGOState(PGOConfig())
+    xs = [*range(1, len(clouds)), 1]
+    for i, (x, points) in enumerate(zip(xs, clouds, strict=True)):
+        ts = 100.0 + 3.0 * i
+        pose = gtsam.Pose3(gtsam.Rot3(), gtsam.Point3(float(x), 0.0, 0.0))
+        state.process(pose, ts, PointCloud2.from_numpy(points.astype(np.float32), timestamp=ts))
+    return state
+
+
+@pytest.mark.parametrize("n_recent", [1, 3])
+def test_loop_target_excludes_the_current_scan_and_recent_trail(n_recent: int) -> None:
+    # only the last n_recent keyframes see the corner, the old ones see geometry 100 m away,
+    # so nothing old supports a loop back to the start
+    elsewhere, corner = _corner() + 100.0, _corner()
+    state = _walk_back_to_the_start([elsewhere] * (10 - n_recent) + [corner] * n_recent)
+
+    assert state.n_keyframes == 10
+    assert state.loop_closures() == []
+
+
+def test_revisit_with_old_support_still_closes_a_loop() -> None:
+    state = _walk_back_to_the_start([_corner()] * 10)
+
+    assert [(lc.source.ts, lc.target.ts) for lc in state.loop_closures()] == [(127.0, 100.0)]
+
+
 class TestPipelineEndToEnd:
     def test_straight_line_produces_keyframes(self) -> None:
         lidar = _make_lidar_stream(n_frames=12)

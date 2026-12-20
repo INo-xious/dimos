@@ -790,20 +790,25 @@ class PGOState:
             )
         )
 
-    def _get_submap(self, idx: int, half_range: int) -> PointCloud2:
+    def _get_submap(
+        self, idx: int, half_range: int, eligible: np.ndarray | None = None
+    ) -> PointCloud2:
+        """Keyframes within half_range of idx, only those set in the `eligible` mask if given."""
         lo = max(0, idx - half_range)
         hi = min(len(self._key_poses) - 1, idx + half_range)
-        if lo > hi:
+        members = [i for i in range(lo, hi + 1) if eligible is None or eligible[i]]
+        if not members:
             return PointCloud2()
-        cloud = self._key_poses[lo].body_cloud.transform(
+        first = self._key_poses[members[0]]
+        cloud = first.body_cloud.transform(
             _pose3_to_transform(
-                self._key_poses[lo].optimized,
-                ts=self._key_poses[lo].timestamp,
+                first.optimized,
+                ts=first.timestamp,
                 frame_id=FRAME_WORLD_CORRECTED,
                 child_frame_id=FRAME_BODY,
             )
         )
-        for i in range(lo + 1, hi + 1):
+        for i in members[1:]:
             kp = self._key_poses[i]
             cloud = cloud + kp.body_cloud.transform(
                 _pose3_to_transform(
@@ -838,7 +843,9 @@ class PGOState:
             return None
         loop_idx = int(np.argmin(dist))
 
-        target = self._get_submap(loop_idx, self._cfg.loop_submap_half_range)
+        # the target window holds old keyframes only: with this scan or its recent trail in it,
+        # ICP matches the scan against itself and accepts a loop nothing old supports
+        target = self._get_submap(loop_idx, self._cfg.loop_submap_half_range, np.append(old, False))
         source = self._get_submap(cur_idx, 0)
 
         icp_tf, fitness = _icp(
