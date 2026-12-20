@@ -73,12 +73,18 @@ class SemanticSearch(MemoryModule):
 
         # TODO(lesh): cluster results by peaks, then sort by time/distance
         # depending on the desired weighting.
-        results = self.embeddings.search(query_vector)
+        # Hits come ranked by similarity; peaks() needs them in time order.
+        results = self.embeddings.search(query_vector).order_by("ts").to_list()
+        if not results:
+            raise LookupError("No matching observation")
 
         def _similarity(obs: Observation[Any]) -> float:
             return cast("EmbeddedObservation[Any]", obs).similarity or 0.0
 
-        best = results.transform(peaks(key=_similarity, distance=1.0)).last()
+        # find_peaks never reports the first or last sample, so the edge hits are
+        # always candidates too; this also covers searches with fewer than 3 hits.
+        candidates = [*peaks(key=_similarity, distance=1.0)(iter(results)), results[0], results[-1]]
+        best = max(candidates, key=_similarity)
         if best.pose_stamped is None:
             raise LookupError("No pose on best search result")
         return best.pose_stamped
